@@ -54,13 +54,74 @@ async function openDirectory(path, root) {
   }
 }
 
-async function directoryStat(path) {
-  const directory = await openDirectory(path);
-  try {
-    return await directory?.stat();
-  } finally {
-    await directory?.close();
+const aclTagNames = {
+  u: "user",
+  user: "user",
+  g: "group",
+  group: "group",
+  m: "mask",
+  mask: "mask",
+  o: "other",
+  other: "other",
+};
+
+function normalizeDefaultAcl(entries) {
+  const seen = new Set();
+  return entries
+    .map((entry) => {
+      const [rawTag, qualifier, perms] = entry.replace(/^d(?:efault)?:/, "").split(":");
+      const tag = aclTagNames[rawTag];
+      const key = `${tag}:${qualifier}`;
+      if (seen.has(key)) throw new Error(`Duplicate default ACL entry: ${key}`);
+      seen.add(key);
+      return `${key}:${perms}`;
+    })
+    .sort();
+}
+
+function runFdCommand(command, args, fd) {
+  const result = spawnSync(command, [...args, "--", "/proc/self/fd/3"], {
+    stdio: ["ignore", "pipe", "pipe", fd],
+    encoding: "utf8",
+  });
+  if (result.error) throw result.error;
+  if (result.status !== 0) {
+    throw new Error(`${command} failed: ${result.stderr.trim() || `exit ${result.status}`}`);
   }
+  return result.stdout;
+}
+
+function readDefaultAcl(fd) {
+  return runFdCommand("getfacl", ["--omit-header", "--absolute-names", "--default"], fd)
+    .split("\n")
+    .map((line) => line.replace(/\s+#.*$/, "").trim())
+    .filter(Boolean)
+    .sort();
+}
+
+function applyDefaultAcl(fd, defaultAcl) {
+  if (defaultAcl.length === 0) {
+    runFdCommand("setfacl", ["-k"], fd);
+  } else {
+    // setfacl -d --set= rejects d: prefixes, so pass normalized entries.
+    runFdCommand("setfacl", ["-d", `--set=${defaultAcl.join(",")}`], fd);
+  }
+}
+
+async function inspectDirectory(path, includeDefaultAcl = false) {
+  const directory = await openDirectory(path);
+  if (!directory) return null;
+  try {
+    const stat = await directory.stat();
+    const defaultAcl = includeDefaultAcl ? readDefaultAcl(directory.fd) : undefined;
+    return { stat, defaultAcl };
+  } finally {
+    await directory.close();
+  }
+}
+
+async function directoryStat(path) {
+  return (await inspectDirectory(path))?.stat;
 }
 
 async function lookupId(database, key) {
@@ -143,6 +204,7 @@ async function planStorage(config, maxLocks) {
   const newGids = new Set();
   const directories = [];
   const locked = [];
+  const pruned = [];
 
   for (const { groupname, gid } of config.groups) {
     if (groups.has(groupname)) throw new Error(`Duplicate storage group: ${groupname}`);
@@ -172,15 +234,22 @@ async function planStorage(config, maxLocks) {
 
     const uid = await resolveId("passwd", row.owner, owners);
     const gid = await resolveId("group", row.group, groups);
-    const stat = await directoryStat(path);
+    const defaultAcl = row.default_acl === undefined ? undefined : normalizeDefaultAcl(row.default_acl);
+    const inspected = await inspectDirectory(path, defaultAcl !== undefined);
+    const stat = inspected?.stat;
+    const updateAcl = defaultAcl !== undefined && (!stat || !isDeepStrictEqual(inspected.defaultAcl, defaultAcl));
     // eslint-disable-next-line no-bitwise
-    if (!stat || stat.uid !== uid || stat.gid !== gid || (stat.mode & 0o7777) !== mode) {
-      directories.push({ path, root, uid, gid, mode, create: !stat });
+    if (!stat || stat.uid !== uid || stat.gid !== gid || (stat.mode & 0o7777) !== mode || updateAcl) {
+      directories.push({ path, root, uid, gid, mode, create: !stat, defaultAcl, updateAcl });
     }
   }
 
   for (const [path, mode] of previous) {
-    if (desired.has(path) || !await directoryStat(path)) continue;
+    if (desired.has(path)) continue;
+    if (!await directoryStat(path)) {
+      pruned.push(path);
+      continue;
+    }
     // eslint-disable-next-line no-bitwise
     locked.push({ path, mode: mode & 0o555 });
   }
@@ -188,7 +257,7 @@ async function planStorage(config, maxLocks) {
     const paths = locked.map(({ path }) => path);
     throw new Error(`Refusing to lock ${paths.length} directories (--max-locks=${maxLocks}): ${JSON.stringify(paths)}`);
   }
-  return { previous, desired, newGroups, directories, locked };
+  return { previous, desired, newGroups, directories, locked, pruned };
 }
 
 function summary(plan, planned) {
@@ -207,7 +276,7 @@ async function printSummary(lines) {
   await new Promise((done) => { process.stdout.write(`${lines.join("\n")}\n`, done); });
 }
 
-async function applyStorage({ previous, desired, newGroups, directories, locked }, stateDir) {
+async function applyStorage({ previous, desired, newGroups, directories, locked, pruned }, stateDir) {
   process.umask(0o022);
   for (const { groupname, gid } of newGroups) {
     await exec("groupadd", ["--gid", String(gid), "--", groupname]);
@@ -217,20 +286,29 @@ async function applyStorage({ previous, desired, newGroups, directories, locked 
   const state = new Map([...previous, ...desired]);
   if ([...desired].some(([path, mode]) => previous.get(path) !== mode)) await saveState(state, stateDir);
 
-  for (const { path, root, uid, gid, mode } of directories) {
+  for (const { path, root, uid, gid, mode, defaultAcl, updateAcl } of directories) {
     const directory = await openDirectory(path, root);
     try {
       const stat = await directory.stat();
-      if (stat.uid !== uid || stat.gid !== gid) await directory.chown(uid, gid);
-      await directory.chmod(mode);
+      const chownNeeded = stat.uid !== uid || stat.gid !== gid;
+      if (chownNeeded) await directory.chown(uid, gid);
+      // eslint-disable-next-line no-bitwise
+      if (chownNeeded || (stat.mode & 0o7777) !== mode) await directory.chmod(mode);
+      if (updateAcl && (defaultAcl.length > 0 || readDefaultAcl(directory.fd).length > 0)) {
+        applyDefaultAcl(directory.fd, defaultAcl);
+      }
     } finally {
       await directory.close();
     }
   }
 
+  for (const path of pruned) state.delete(path);
   for (const { path, mode } of locked) {
     const directory = await openDirectory(path);
-    if (!directory) continue;
+    if (!directory) {
+      state.delete(path);
+      continue;
+    }
     try {
       await directory.chmod(mode);
       state.delete(path);
@@ -238,7 +316,7 @@ async function applyStorage({ previous, desired, newGroups, directories, locked 
       await directory.close();
     }
   }
-  if (locked.length) await saveState(state, stateDir);
+  if (locked.length || pruned.length) await saveState(state, stateDir);
 }
 
 export default async function provisionStorage(config, argv) {

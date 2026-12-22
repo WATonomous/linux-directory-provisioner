@@ -17,6 +17,17 @@ test("defaults standalone groups and accepts an explicitly empty directory list"
   expect(config.groups).toEqual([]);
 });
 
+test("accepts optional default_acl entries in short, long, bare, or empty form", () => {
+  expect(validateStorageConfig({
+    roots,
+    directories: [
+      { ...row, default_acl: [] },
+      { ...row, default_acl: ["d:u::rwx", "d:g::rwx", "d:m::rwx", "d:o::---"] },
+      { ...row, default_acl: ["default:group:team:r-x", "user::rwx", "mask::r-x", "other::---"] },
+    ],
+  })).toBe(true);
+});
+
 test.each([
   {},
   ...[undefined, [], ["relative"], ["/mnt/\0data"]].map((value) => ({ roots: value, directories: [] })),
@@ -28,6 +39,13 @@ test.each([
   { directories: [{ ...row, group: "" }] },
   ...[504, 770, "77", "07770", "2885"].map((mode) => ({ directories: [{ ...row, mode }] })),
   { directories: [{ ...row, mode: undefined }] },
+  { directories: [{ ...row, default_acl: "d:u::rwx" }] },
+  ...[
+    "d:u::xwr",
+    "d:m:alice:rwx",
+    "d:o:alice:---",
+    "d:u::rwx,d:o::rwx",
+  ].map((entry) => ({ directories: [{ ...row, default_acl: [entry] }] })),
 ])("rejects invalid storage configs (%j)", (config) => {
   expect(validateStorageConfig({ roots, ...config })).toBe(false);
 });

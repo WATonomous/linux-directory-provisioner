@@ -45,7 +45,10 @@ be strictly below a root. Missing parents below a root are created as
 `0755 root:root`. Owners and groups can use numeric IDs or names that resolve
 on the storage server. Numeric ownership can refer to users with no local
 account. Give each mode as a quoted string of three or four octal digits, such as
-`"750"` or `"0770"`. The optional
+`"750"` or `"0770"`. Each directory row may also set `default_acl` (an array of
+POSIX default ACL entries, such as `["d:u::rwx", "d:g::rwx", "d:m::rwx", "d:o::---"]`).
+Requires `getfacl` and `setfacl` from the `acl` package. An empty array (`[]`)
+clears any existing default ACL; omitting `default_acl` leaves it untouched. The optional
 `groups` list creates missing groups with the specified GIDs and reuses existing
 groups only if their GIDs match. A GID mismatch stops the run before any changes.
 
@@ -59,6 +62,8 @@ run holds the lock.
 Removing a row locks the
 directory with its configured read and execute bits, clearing write and special bits.
 For example, `0700` becomes `0500`, `0750` becomes `0550`, and `2775` becomes `0555`.
+Retired paths that no longer exist on disk are pruned from `storage.json` without
+counting toward `--max-locks`.
 
 The lock prevents adding or removing entries at the top level. Files and
 subdirectories keep their own permissions, so existing contents can still be

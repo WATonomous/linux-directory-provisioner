@@ -240,6 +240,100 @@ test("provisions and locks storage directories without touching user accounts", 
         expect(await run()).toBe(`Locked directories ${JSON.stringify(batchPaths.slice(0, 10))}`);
         expect(await stat(...batchPaths)).toEqual(batch.map(() => "500 0 0"));
 
+        const aclTeam = "/mnt/storage/affiliations/acl-team";
+        const readDefaultAcl = async (target: string) => {
+            const result = await container.exec(["getfacl", "--omit-header", "--absolute-names", "--default", "--", target]);
+            expect(result.exitCode).toBe(0);
+            return result.stdout.trim();
+        };
+        const aclConfig = (defaultAcl?: string[]) => ({
+            ...config,
+            directories: [
+                ...config.directories,
+                {
+                    path: aclTeam,
+                    owner: "root",
+                    group: "storage-team",
+                    mode: "2770",
+                    ...(defaultAcl === undefined ? {} : { default_acl: defaultAcl }),
+                },
+            ],
+        });
+        const initialAcl = ["d:u::rwx", "d:g::rwx", "d:m::rwx", "d:o::---"];
+        const createdAcl = await invoke(false, aclConfig(initialAcl));
+        expect(createdAcl.stderr.trim()).toBe("");
+        expect(createdAcl.exitCode).toBe(0);
+        expect(createdAcl.stdout.trim()).toBe(`Created directories ["${aclTeam}"]`);
+        expect(await stat(aclTeam)).toEqual(["2770 0 23145"]);
+        expect(await readDefaultAcl(aclTeam)).toBe("user::rwx\ngroup::rwx\nmask::rwx\nother::---");
+
+        const aclCtime = async () => {
+            const result = await container.exec(["stat", "--format", "%z", aclTeam]);
+            expect(result.exitCode).toBe(0);
+            return result.stdout;
+        };
+        const beforeAclNoop = await aclCtime();
+        const noopAcl = await invoke(false, aclConfig(initialAcl));
+        expect(noopAcl.stderr.trim()).toBe("");
+        expect(noopAcl.exitCode).toBe(0);
+        expect(noopAcl.stdout.trim()).toBe("No changes");
+        expect(await aclCtime()).toBe(beforeAclNoop);
+
+        expect((await asMember("sh", "-ec", 'umask 022 && touch "$1"', "storage", `${aclTeam}/shared.txt`)).exitCode).toBe(0);
+        expect(await stat(`${aclTeam}/shared.txt`)).toEqual(["660 21345 23145"]);
+
+        const updatedAcl = ["d:u::rwx", "d:g::r-x", "d:m::r-x", "d:o::---"];
+        const changedAcl = await invoke(false, aclConfig(updatedAcl));
+        expect(changedAcl.stderr.trim()).toBe("");
+        expect(changedAcl.exitCode).toBe(0);
+        expect(changedAcl.stdout.trim()).toBe(`Updated directories ["${aclTeam}"]`);
+        expect(await stat(aclTeam)).toEqual(["2770 0 23145"]);
+        expect(await readDefaultAcl(aclTeam)).toBe("user::rwx\ngroup::r-x\nmask::r-x\nother::---");
+
+        const omittedAcl = await invoke(false, aclConfig());
+        expect(omittedAcl.stderr.trim()).toBe("");
+        expect(omittedAcl.exitCode).toBe(0);
+        expect(omittedAcl.stdout.trim()).toBe("No changes");
+        expect(await readDefaultAcl(aclTeam)).toBe("user::rwx\ngroup::r-x\nmask::r-x\nother::---");
+
+        const clearedAcl = await invoke(false, aclConfig([]));
+        expect(clearedAcl.stderr.trim()).toBe("");
+        expect(clearedAcl.exitCode).toBe(0);
+        expect(clearedAcl.stdout.trim()).toBe(`Updated directories ["${aclTeam}"]`);
+        expect(await stat(aclTeam)).toEqual(["2770 0 23145"]);
+        expect(await readDefaultAcl(aclTeam)).toBe("");
+        const afterClearNoop = await invoke(false, aclConfig([]));
+        expect(afterClearNoop.exitCode).toBe(0);
+        expect(afterClearNoop.stdout.trim()).toBe("No changes");
+
+        const ghost = "/mnt/storage/users/ghost";
+        const withGhost = (includeGhost: boolean) => ({
+            ...aclConfig(),
+            directories: [
+                ...aclConfig().directories,
+                ...(includeGhost ? [{ path: ghost, owner: 0, group: 0, mode: "0700" }] : []),
+            ],
+        });
+        expect((await invoke(false, withGhost(true))).exitCode).toBe(0);
+        expect(JSON.parse((await readState()).stdout)).toHaveProperty(ghost);
+        expect((await container.exec(["rm", "-rf", ghost])).exitCode).toBe(0);
+        const prunedRun = await invoke(false, withGhost(false), { maxLocks: 0 });
+        expect(prunedRun.stderr.trim()).toBe("");
+        expect(prunedRun.exitCode).toBe(0);
+        expect(prunedRun.stdout.trim()).toBe("No changes");
+        expect(JSON.parse((await readState()).stdout)).not.toHaveProperty(ghost);
+
+        const dryRunNpx = await container.exec([
+            "sh", "-ec", `
+                printf "%s" "$1" > /app/storage.json
+                npx --yes dist.tgz --storage --dry-run --config /app/storage.json
+            `, "storage", JSON.stringify(aclConfig()),
+        ]);
+        expect(dryRunNpx.exitCode).toBe(0);
+        const leaked = await container.exec(["find", "/root/.npm/_npx", "-name", "provision-directory*.mjs"]);
+        expect(leaked.exitCode).toBe(0);
+        expect(leaked.stdout).toBe("");
+
         const accountsAfter = await container.exec(["cat", "/etc/passwd", "/etc/shadow"]);
         expect(accountsAfter.exitCode).toBe(0);
         expect(accountsAfter.stdout).toBe(accountsBefore.stdout);

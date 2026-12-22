@@ -130,6 +130,11 @@ export const validateConfig = ajv.compile(configSchema);
 const linuxId = { type: "integer", minimum: 0, maximum: 4294967294 };
 const linuxName = { type: "string", minLength: 1, pattern: "^[^:\\x00-\\x20/]+$" };
 const idOrName = { anyOf: [linuxId, linuxName] };
+const aclPerms = "[r-][w-][x-]";
+const defaultAclEntry = {
+  type: "string",
+  pattern: `^(?:d(?:efault)?:)?(?:(?:u(?:ser)?|g(?:roup)?):[^:\\x00-\\x20/,]*|(?:m(?:ask)?|o(?:ther)?):):${aclPerms}$`,
+};
 
 export const validateStorageConfig = ajv.compile({
   type: "object",
@@ -156,6 +161,10 @@ export const validateStorageConfig = ajv.compile({
           owner: idOrName,
           group: idOrName,
           mode: { type: "string", pattern: "^[0-7]{3,4}$" },
+          default_acl: {
+            type: "array",
+            items: defaultAclEntry,
+          },
         },
         required: ["path", "owner", "group", "mode"],
         additionalProperties: false,
