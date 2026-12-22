@@ -65,19 +65,10 @@ const aclTagNames = {
   other: "other",
 };
 
-function normalizeDefaultAcl(entries) {
-  const seen = new Set();
-  return entries
-    .map((entry) => {
-      const [rawTag, qualifier, perms] = entry.replace(/^d(?:efault)?:/, "").split(":");
-      const tag = aclTagNames[rawTag];
-      const key = `${tag}:${qualifier}`;
-      if (seen.has(key)) throw new Error(`Duplicate default ACL entry: ${key}`);
-      seen.add(key);
-      return `${key}:${perms}`;
-    })
-    .sort();
-}
+// eslint-disable-next-line no-bitwise
+const aclPermBits = (perms) => (perms.includes("r") ? 4 : 0) | (perms.includes("w") ? 2 : 0) | (perms.includes("x") ? 1 : 0);
+// eslint-disable-next-line no-bitwise
+const formatAclPerms = (bits) => `${bits & 4 ? "r" : "-"}${bits & 2 ? "w" : "-"}${bits & 1 ? "x" : "-"}`;
 
 function runFdCommand(command, args, fd) {
   const result = spawnSync(command, [...args, "--", "/proc/self/fd/3"], {
@@ -92,7 +83,7 @@ function runFdCommand(command, args, fd) {
 }
 
 function readDefaultAcl(fd) {
-  return runFdCommand("getfacl", ["--omit-header", "--absolute-names", "--default"], fd)
+  return runFdCommand("getfacl", ["--omit-header", "--absolute-names", "--numeric", "--default"], fd)
     .split("\n")
     .map((line) => line.replace(/\s+#.*$/, "").trim())
     .filter(Boolean)
@@ -144,6 +135,39 @@ async function resolveId(database, value, knownIds) {
   const id = knownIds.get(value);
   if (id === undefined) throw new Error(`Unknown ${database} name: ${value}`);
   return id;
+}
+
+async function normalizeDefaultAcl(entries, owners, groups) {
+  const seen = new Set();
+  const normalized = [];
+  let hasNamed = false;
+  let maskBits = 0;
+
+  for (const entry of entries) {
+    const [rawTag, qualifier, perms] = entry.replace(/^d(?:efault)?:/, "").split(":");
+    const tag = aclTagNames[rawTag];
+    let resolvedQualifier = qualifier;
+    if (qualifier !== "") {
+      hasNamed = true;
+      const database = tag === "user" ? "passwd" : "group";
+      const knownIds = tag === "user" ? owners : groups;
+      resolvedQualifier = String(await resolveId(database, qualifier, knownIds));
+    }
+    const key = `${tag}:${resolvedQualifier}`;
+    if (seen.has(key)) throw new Error(`Duplicate default ACL entry: ${key}`);
+    seen.add(key);
+    if (tag === "group" || (tag === "user" && resolvedQualifier !== "")) {
+      // eslint-disable-next-line no-bitwise
+      maskBits |= aclPermBits(perms);
+    }
+    normalized.push(`${key}:${perms}`);
+  }
+
+  // POSIX requires a mask whenever a named user or group entry is present; setfacl synthesizes the union.
+  if (hasNamed && !seen.has("mask:")) {
+    normalized.push(`mask::${formatAclPerms(maskBits)}`);
+  }
+  return normalized.sort();
 }
 
 async function loadState() {
@@ -234,7 +258,7 @@ async function planStorage(config, maxLocks) {
 
     const uid = await resolveId("passwd", row.owner, owners);
     const gid = await resolveId("group", row.group, groups);
-    const defaultAcl = row.default_acl === undefined ? undefined : normalizeDefaultAcl(row.default_acl);
+    const defaultAcl = row.default_acl === undefined ? undefined : await normalizeDefaultAcl(row.default_acl, owners, groups);
     const inspected = await inspectDirectory(path, defaultAcl !== undefined);
     const stat = inspected?.stat;
     const updateAcl = defaultAcl !== undefined && (!stat || !isDeepStrictEqual(inspected.defaultAcl, defaultAcl));

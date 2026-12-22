@@ -306,6 +306,53 @@ test("provisions and locks storage directories without touching user accounts", 
         expect(afterClearNoop.exitCode).toBe(0);
         expect(afterClearNoop.stdout.trim()).toBe("No changes");
 
+        const readNumericDefaultAcl = async (target: string) => {
+            const result = await container.exec(["getfacl", "--omit-header", "--absolute-names", "--numeric", "--default", "--", target]);
+            expect(result.exitCode).toBe(0);
+            return result.stdout.trim();
+        };
+        const numericAcl = ["d:u::rwx", "d:g::rwx", "d:g:23145:r-x", "d:m::rwx", "d:o::---"];
+        const setNumeric = await invoke(false, aclConfig(numericAcl));
+        expect(setNumeric.stderr.trim()).toBe("");
+        expect(setNumeric.exitCode).toBe(0);
+        expect(setNumeric.stdout.trim()).toBe(`Updated directories ["${aclTeam}"]`);
+        const beforeNumericNoop = await aclCtime();
+        const noopNumeric = await invoke(false, aclConfig(numericAcl));
+        expect(noopNumeric.stderr.trim()).toBe("");
+        expect(noopNumeric.exitCode).toBe(0);
+        expect(noopNumeric.stdout.trim()).toBe("No changes");
+        expect(await aclCtime()).toBe(beforeNumericNoop);
+
+        const noMaskAcl = ["d:u::rwx", "d:g::r-x", "d:g:storage-team:rwx", "d:o::---"];
+        const setNoMask = await invoke(false, aclConfig(noMaskAcl));
+        expect(setNoMask.stderr.trim()).toBe("");
+        expect(setNoMask.exitCode).toBe(0);
+        expect(setNoMask.stdout.trim()).toBe(`Updated directories ["${aclTeam}"]`);
+        expect(await readNumericDefaultAcl(aclTeam)).toBe(
+            "user::rwx\ngroup::r-x\ngroup:23145:rwx\nmask::rwx\nother::---",
+        );
+        const beforeNoMaskNoop = await aclCtime();
+        const noopNoMask = await invoke(false, aclConfig(noMaskAcl));
+        expect(noopNoMask.stderr.trim()).toBe("");
+        expect(noopNoMask.exitCode).toBe(0);
+        expect(noopNoMask.stdout.trim()).toBe("No changes");
+        expect(await aclCtime()).toBe(beforeNoMaskNoop);
+
+        const restrictiveMaskAcl = ["d:u::rwx", "d:g::rwx", "d:g:23145:rwx", "d:m::r-x", "d:o::---"];
+        const setRestrictive = await invoke(false, aclConfig(restrictiveMaskAcl));
+        expect(setRestrictive.stderr.trim()).toBe("");
+        expect(setRestrictive.exitCode).toBe(0);
+        expect(setRestrictive.stdout.trim()).toBe(`Updated directories ["${aclTeam}"]`);
+        expect(await readNumericDefaultAcl(aclTeam)).toBe(
+            "user::rwx\ngroup::rwx\t#effective:r-x\ngroup:23145:rwx\t#effective:r-x\nmask::r-x\nother::---",
+        );
+        const beforeRestrictiveNoop = await aclCtime();
+        const noopRestrictive = await invoke(false, aclConfig(restrictiveMaskAcl));
+        expect(noopRestrictive.stderr.trim()).toBe("");
+        expect(noopRestrictive.exitCode).toBe(0);
+        expect(noopRestrictive.stdout.trim()).toBe("No changes");
+        expect(await aclCtime()).toBe(beforeRestrictiveNoop);
+
         const ghost = "/mnt/storage/users/ghost";
         const withGhost = (includeGhost: boolean) => ({
             ...aclConfig(),
