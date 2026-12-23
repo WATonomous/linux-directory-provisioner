@@ -47,7 +47,8 @@ on the storage server. Numeric ownership can refer to users with no local
 account. Give each mode as a quoted string of three or four octal digits, such as
 `"750"` or `"0770"`. Each directory row may also set `default_acl` (an array of
 POSIX default ACL entries, such as `["d:u::rwx", "d:g::rwx", "d:m::rwx", "d:o::---"]`).
-Requires `getfacl` and `setfacl` from the `acl` package. An empty array (`[]`)
+Requires `getfacl` and `setfacl` from the `acl` package. A nonempty ACL must
+include the owning user, owning group and other entries. An empty array (`[]`)
 clears any existing default ACL; omitting `default_acl` leaves it untouched. The optional
 `groups` list creates missing groups with the specified GIDs and reuses existing
 groups only if their GIDs match. A GID mismatch stops the run before any changes.
@@ -62,6 +63,8 @@ run holds the lock.
 Removing a row locks the
 directory with its configured read and execute bits, clearing write and special bits.
 For example, `0700` becomes `0500`, `0750` becomes `0550`, and `2775` becomes `0555`.
+Keep the old root configured until its last row has been retired. A saved path
+outside the current roots stops the run before any locks or pruning.
 Retired paths that no longer exist on disk are pruned from `storage.json` without
 counting toward `--max-locks`.
 

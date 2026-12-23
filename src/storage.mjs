@@ -163,7 +163,10 @@ async function normalizeDefaultAcl(entries, owners, groups) {
     normalized.push(`${key}:${perms}`);
   }
 
-  // POSIX requires a mask whenever a named user or group entry is present; setfacl synthesizes the union.
+  // setfacl fills missing base entries from the access ACL, which would never match the requested list.
+  if (entries.length && !["user:", "group:", "other:"].every((key) => seen.has(key))) {
+    throw new Error("Incomplete default ACL: include user::, group:: and other:: entries");
+  }
   if (hasNamed && !seen.has("mask:")) {
     normalized.push(`mask::${formatAclPerms(maskBits)}`);
   }
@@ -270,6 +273,9 @@ async function planStorage(config, maxLocks) {
 
   for (const [path, mode] of previous) {
     if (desired.has(path)) continue;
+    if (roots.includes(path) || !roots.some((root) => path.startsWith(`${root}/`))) {
+      throw new Error(`Refusing to retire storage directory outside configured storage roots: ${path}`);
+    }
     if (!await directoryStat(path)) {
       pruned.push(path);
       continue;

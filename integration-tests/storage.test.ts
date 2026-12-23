@@ -145,6 +145,13 @@ test("provisions and locks storage directories without touching user accounts", 
             expect((await container.exec(["cat", stateFile])).stdout).toBe(contents);
         }
         expect(await rootStat()).toBe(rootBefore);
+        await writeContainerFile(stateFile, '{"/mnt/storage-other/leaf":448}');
+        for (const dryRun of [true, false]) {
+            const outside = await invoke(dryRun);
+            expect(outside.exitCode).toBe(1);
+            expect(outside.stderr).toContain("outside configured storage roots");
+        }
+        expect((await container.exec(["cat", stateFile])).stdout).toBe('{"/mnt/storage-other/leaf":448}');
         await ensureNotExists(container, "/mnt/storage/affiliations");
         await ensureNotExists(container, "/mnt/storage/users");
         expect((await container.exec(["getent", "group", "storage-team"])).exitCode).toBe(2);
@@ -260,6 +267,12 @@ test("provisions and locks storage directories without touching user accounts", 
             ],
         });
         const initialAcl = ["d:u::rwx", "d:g::rwx", "d:m::rwx", "d:o::---"];
+        for (const dryRun of [true, false]) {
+            const partial = await invoke(dryRun, aclConfig(["u::rwx", "g::rwx"]));
+            expect(partial.exitCode).toBe(1);
+            expect(partial.stderr).toContain("Incomplete default ACL");
+        }
+        await ensureNotExists(container, aclTeam);
         const createdAcl = await invoke(false, aclConfig(initialAcl));
         expect(createdAcl.stderr.trim()).toBe("");
         expect(createdAcl.exitCode).toBe(0);
