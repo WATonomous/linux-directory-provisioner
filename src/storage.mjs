@@ -265,9 +265,13 @@ async function planStorage(config, maxLocks) {
     const inspected = await inspectDirectory(path, defaultAcl !== undefined);
     const stat = inspected?.stat;
     const updateAcl = defaultAcl !== undefined && (!stat || !isDeepStrictEqual(inspected.defaultAcl, defaultAcl));
-    const enforceMode = row.update_mode !== "on_create";
     // eslint-disable-next-line no-bitwise
-    const modeMismatch = enforceMode && (!stat || (stat.mode & 0o7777) !== mode);
+    const currentMode = stat && stat.mode & 0o7777;
+    // An untracked path still at its locked mode was retired, so re-enrolling it must undo the lock.
+    // eslint-disable-next-line no-bitwise
+    const wasLocked = !previous.has(path) && currentMode === (mode & 0o555);
+    const enforceMode = row.update_mode !== "on_create" || wasLocked;
+    const modeMismatch = enforceMode && currentMode !== mode;
     if (!stat || stat.uid !== uid || stat.gid !== gid || modeMismatch || updateAcl) {
       directories.push({ path, root, uid, gid, mode, enforceMode, create: !stat, defaultAcl, updateAcl });
     }

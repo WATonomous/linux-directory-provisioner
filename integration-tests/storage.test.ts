@@ -433,6 +433,23 @@ test("provisions and locks storage directories without touching user accounts", 
         expect(await stat(shared)).toEqual(["550 21345 23145"]);
         await ensureExists(container, `${shared}/keep.txt`);
 
+        const reenabledShared = await invoke(false, withShared("storage-team"));
+        expect(reenabledShared.stderr.trim()).toBe("");
+        expect(reenabledShared.exitCode).toBe(0);
+        expect(reenabledShared.stdout.trim()).toBe(`Updated directories ["${shared}"]`);
+        expect(await stat(shared)).toEqual(["750 21345 23145"]);
+        expect((await container.exec(["chmod", "0550", shared])).exitCode).toBe(0);
+        const trackedShared = await invoke(false, withShared("storage-team"));
+        expect(trackedShared.exitCode).toBe(0);
+        expect(trackedShared.stdout.trim()).toBe("No changes");
+        expect(await stat(shared)).toEqual(["550 21345 23145"]);
+        expect((await invoke(false, withShared())).exitCode).toBe(0);
+        expect((await container.exec(["chmod", "0755", shared])).exitCode).toBe(0);
+        const unlockedShared = await invoke(false, withShared("storage-team"));
+        expect(unlockedShared.exitCode).toBe(0);
+        expect(unlockedShared.stdout.trim()).toBe("No changes");
+        expect(await stat(shared)).toEqual(["755 21345 23145"]);
+
         const dryRunNpx = await container.exec([
             "sh", "-ec", `
                 printf "%s" "$1" > /app/storage.json
