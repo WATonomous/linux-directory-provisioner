@@ -285,11 +285,17 @@ async function planStorage(config, maxLocks) {
     // eslint-disable-next-line no-bitwise
     locked.push({ path, mode: mode & 0o555 });
   }
-  if (locked.length > maxLocks) {
-    const paths = locked.map(({ path }) => path);
-    throw new Error(`Refusing to lock ${paths.length} directories (--max-locks=${maxLocks}): ${JSON.stringify(paths)}`);
-  }
-  return { previous, desired, newGroups, directories, locked, pruned };
+  const locksBlocked = locked.length > maxLocks;
+  return { previous, desired, newGroups, directories, locked, pruned, locksBlocked };
+}
+
+function lockRefusal(plan, maxLocks) {
+  const paths = plan.locked.map(({ path }) => path);
+  return `Refusing to lock ${paths.length} directories (--max-locks=${maxLocks}): ${JSON.stringify(paths)}`;
+}
+
+async function printError(message) {
+  await new Promise((done) => { process.stderr.write(`${message}\n`, done); });
 }
 
 function summary(plan, planned) {
@@ -297,7 +303,7 @@ function summary(plan, planned) {
     ["Groups to create", "Created groups", plan.newGroups.map(({ groupname }) => groupname)],
     ["Directories to create", "Created directories", plan.directories.filter(({ create }) => create).map(({ path }) => path)],
     ["Directories to update", "Updated directories", plan.directories.filter(({ create }) => !create).map(({ path }) => path)],
-    ["Directories to lock", "Locked directories", plan.locked.map(({ path }) => path)],
+    ["Directories to lock", "Locked directories", plan.locksBlocked ? [] : plan.locked.map(({ path }) => path)],
   ];
   return changes.filter(([, , items]) => items.length).map(([future, past, items]) => (
     `${planned ? future : past} ${JSON.stringify(items)}`
@@ -308,7 +314,7 @@ async function printSummary(lines) {
   await new Promise((done) => { process.stdout.write(`${lines.join("\n")}\n`, done); });
 }
 
-async function applyStorage({ previous, desired, newGroups, directories, locked, pruned }, stateDir) {
+async function applyStorage({ previous, desired, newGroups, directories, locked, pruned, locksBlocked }, stateDir) {
   process.umask(0o022);
   for (const { groupname, gid } of newGroups) {
     await exec("groupadd", ["--gid", String(gid), "--", groupname]);
@@ -335,20 +341,22 @@ async function applyStorage({ previous, desired, newGroups, directories, locked,
   }
 
   for (const path of pruned) state.delete(path);
-  for (const { path, mode } of locked) {
-    const directory = await openDirectory(path);
-    if (!directory) {
-      state.delete(path);
-      continue;
-    }
-    try {
-      await directory.chmod(mode);
-      state.delete(path);
-    } finally {
-      await directory.close();
+  if (!locksBlocked) {
+    for (const { path, mode } of locked) {
+      const directory = await openDirectory(path);
+      if (!directory) {
+        state.delete(path);
+        continue;
+      }
+      try {
+        await directory.chmod(mode);
+        state.delete(path);
+      } finally {
+        await directory.close();
+      }
     }
   }
-  if (locked.length || pruned.length) await saveState(state, stateDir);
+  if (pruned.length || (!locksBlocked && locked.length)) await saveState(state, stateDir);
 }
 
 export default async function provisionStorage(config, argv) {
@@ -360,7 +368,9 @@ export default async function provisionStorage(config, argv) {
     preview = await planStorage(config, maxLocks);
     const lines = summary(preview, true);
     await printSummary(lines.length ? lines : ["No changes"]);
-    if (argv["dry-run"]) return 0;
+    if (preview.locksBlocked) await printError(lockRefusal(preview, maxLocks));
+    if (argv["dry-run"]) return preview.locksBlocked ? 2 : 0;
+    if (!lines.length && preview.locksBlocked) return 2;
     if (lines.length && await question("Are you sure you want to apply these changes? [y/N] ") !== "y") return 1;
   }
 
@@ -379,6 +389,10 @@ export default async function provisionStorage(config, argv) {
     await applyStorage(plan, directory);
     const lines = summary(plan, false);
     if (lines.length || argv.confirm === false) await printSummary(lines.length ? lines : ["No changes"]);
+    if (plan.locksBlocked) {
+      await printError(lockRefusal(plan, maxLocks));
+      return 2;
+    }
     return 0;
   } finally {
     await directory.close();

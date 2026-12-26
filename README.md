@@ -77,10 +77,13 @@ writable. The directory owner can undo the lock with `chmod`. After locking a
 path, the provisioner stops tracking it. An empty `directories` list locks
 every tracked directory on the host, subject to the lock limit.
 
-The default limit is 10 locks per run. If the plan exceeds the limit, both
-preview and apply list every proposed lock and exit with status 1 before making
-changes. For a deliberate cleanup, pass the same limit to both commands,
-for example `--dry-run --max-locks=11` to preview and `--max-locks=11` to apply.
+The default limit is 10 locks per run. If the plan exceeds the limit, `--dry-run`
+previews safe changes, lists every refused lock on stderr, and exits with status
+`2`. Apply still creates groups, creates or updates directories, and prunes
+vanished entries from `storage.json`, skips every lock (keeping those paths
+tracked), lists every refused lock on stderr, and exits with status `2`. For a
+deliberate cleanup, pass the same limit to both commands, for example
+`--dry-run --max-locks=11` to preview and `--max-locks=11` to apply.
 
 ## Publishing to NPM
 

@@ -225,18 +225,32 @@ test("provisions and locks storage directories without touching user accounts", 
         }));
         const batchPaths = batch.map(({ path }) => path);
         const withBatch = (rows: typeof batch) => ({ ...config, directories: [...config.directories, ...rows] });
-        expect((await invoke(false, withBatch(batch))).exitCode).toBe(0);
+        const vanished = "/mnt/storage/batch/vanished";
+        expect((await invoke(false, withBatch([...batch, { ...batch[0], path: vanished }]))).exitCode).toBe(0);
+        expect((await container.exec(["rmdir", vanished])).exitCode).toBe(0);
         const readState = () => container.exec(["cat", stateFile]);
         const beforeBatch = (await readState()).stdout;
-        const extra = "/mnt/storage/should-not-be-created";
-        for (const dryRun of [true, false]) {
-            const refused = await invoke(dryRun, withBatch([{ ...batch[0], path: extra }]));
-            expect(refused.exitCode).toBe(1);
-            expect(refused.stderr).toContain(`Refusing to lock 11 directories (--max-locks=10): ${JSON.stringify(batchPaths)}`);
-            expect((await readState()).stdout).toBe(beforeBatch);
-            expect(await stat(...batchPaths)).toEqual(batch.map(() => "700 0 0"));
-            await ensureNotExists(container, extra);
-        }
+        const extra = "/mnt/storage/created-while-locks-blocked";
+        const dryRefused = await invoke(true, withBatch([{ ...batch[0], path: extra }]));
+        expect(dryRefused.exitCode).toBe(2);
+        expect(dryRefused.stdout.trim()).toBe(`Directories to create ["${extra}"]`);
+        expect(dryRefused.stderr).toContain(`Refusing to lock 11 directories (--max-locks=10): ${JSON.stringify(batchPaths)}`);
+        expect((await readState()).stdout).toBe(beforeBatch);
+        expect(await stat(...batchPaths)).toEqual(batch.map(() => "700 0 0"));
+        await ensureNotExists(container, extra);
+
+        const applyRefused = await invoke(false, withBatch([{ ...batch[0], path: extra }]));
+        expect(applyRefused.exitCode).toBe(2);
+        expect(applyRefused.stdout.trim()).toBe(`Created directories ["${extra}"]`);
+        expect(applyRefused.stderr).toContain(`Refusing to lock 11 directories (--max-locks=10): ${JSON.stringify(batchPaths)}`);
+        expect(await stat(extra)).toEqual(["700 0 0"]);
+        expect(await stat(...batchPaths)).toEqual(batch.map(() => "700 0 0"));
+        const stateAfterRefused = JSON.parse((await readState()).stdout);
+        expect(stateAfterRefused).toHaveProperty(extra);
+        expect(stateAfterRefused).not.toHaveProperty(vanished);
+        for (const p of batchPaths) expect(stateAfterRefused).toHaveProperty(p);
+
+        expect((await container.exec(["rmdir", extra])).exitCode).toBe(0);
         const allowed = await invoke(false, config, { maxLocks: 11 });
         expect(allowed.exitCode).toBe(0);
         expect(allowed.stdout.trim()).toBe(`Locked directories ${JSON.stringify(batchPaths)}`);
