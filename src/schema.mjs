@@ -161,6 +161,7 @@ export const validateStorageConfig = ajv.compile({
           owner: idOrName,
           group: idOrName,
           mode: { type: "string", pattern: "^[0-7]{3,4}$" },
+          update_mode: { enum: ["always", "on_create"], default: "always" },
           default_acl: {
             type: "array",
             items: defaultAclEntry,

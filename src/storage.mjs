@@ -265,9 +265,11 @@ async function planStorage(config, maxLocks) {
     const inspected = await inspectDirectory(path, defaultAcl !== undefined);
     const stat = inspected?.stat;
     const updateAcl = defaultAcl !== undefined && (!stat || !isDeepStrictEqual(inspected.defaultAcl, defaultAcl));
+    const enforceMode = row.update_mode !== "on_create";
     // eslint-disable-next-line no-bitwise
-    if (!stat || stat.uid !== uid || stat.gid !== gid || (stat.mode & 0o7777) !== mode || updateAcl) {
-      directories.push({ path, root, uid, gid, mode, create: !stat, defaultAcl, updateAcl });
+    const modeMismatch = enforceMode && (!stat || (stat.mode & 0o7777) !== mode);
+    if (!stat || stat.uid !== uid || stat.gid !== gid || modeMismatch || updateAcl) {
+      directories.push({ path, root, uid, gid, mode, enforceMode, create: !stat, defaultAcl, updateAcl });
     }
   }
 
@@ -316,14 +318,14 @@ async function applyStorage({ previous, desired, newGroups, directories, locked,
   const state = new Map([...previous, ...desired]);
   if ([...desired].some(([path, mode]) => previous.get(path) !== mode)) await saveState(state, stateDir);
 
-  for (const { path, root, uid, gid, mode, defaultAcl, updateAcl } of directories) {
+  for (const { path, root, uid, gid, mode, enforceMode, create, defaultAcl, updateAcl } of directories) {
     const directory = await openDirectory(path, root);
     try {
       const stat = await directory.stat();
       const chownNeeded = stat.uid !== uid || stat.gid !== gid;
       if (chownNeeded) await directory.chown(uid, gid);
       // eslint-disable-next-line no-bitwise
-      if (chownNeeded || (stat.mode & 0o7777) !== mode) await directory.chmod(mode);
+      if (create || (enforceMode && (chownNeeded || (stat.mode & 0o7777) !== mode))) await directory.chmod(mode);
       if (updateAcl && (defaultAcl.length > 0 || readDefaultAcl(directory.fd).length > 0)) {
         applyDefaultAcl(directory.fd, defaultAcl);
       }

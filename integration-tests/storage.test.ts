@@ -383,6 +383,42 @@ test("provisions and locks storage directories without touching user accounts", 
         expect(prunedRun.stdout.trim()).toBe("No changes");
         expect(JSON.parse((await readState()).stdout)).not.toHaveProperty(ghost);
 
+        const shared = "/mnt/storage/users/shared";
+        const withShared = (group?: string) => ({
+            ...aclConfig(),
+            directories: [
+                ...aclConfig().directories,
+                ...(group ? [{ path: shared, owner: 21345, group, mode: "0750", update_mode: "on_create" }] : []),
+            ],
+        });
+        const createShared = await invoke(false, withShared("root"));
+        expect(createShared.stderr.trim()).toBe("");
+        expect(createShared.exitCode).toBe(0);
+        expect(createShared.stdout.trim()).toBe(`Created directories ["${shared}"]`);
+        expect(await stat(shared)).toEqual(["750 21345 0"]);
+        expect((await container.exec(["chmod", "0755", shared])).exitCode).toBe(0);
+        const sharedCtimeBefore = (await container.exec(["stat", "--format", "%z", shared])).stdout;
+        for (const dryRun of [true, false]) {
+            const noopShared = await invoke(dryRun, withShared("root"));
+            expect(noopShared.stderr.trim()).toBe("");
+            expect(noopShared.exitCode).toBe(0);
+            expect(noopShared.stdout.trim()).toBe("No changes");
+        }
+        expect(await stat(shared)).toEqual(["755 21345 0"]);
+        expect((await container.exec(["stat", "--format", "%z", shared])).stdout).toBe(sharedCtimeBefore);
+        const chownShared = await invoke(false, withShared("storage-team"));
+        expect(chownShared.stderr.trim()).toBe("");
+        expect(chownShared.exitCode).toBe(0);
+        expect(chownShared.stdout.trim()).toBe(`Updated directories ["${shared}"]`);
+        expect(await stat(shared)).toEqual(["755 21345 23145"]);
+        expect((await container.exec(["touch", `${shared}/keep.txt`])).exitCode).toBe(0);
+        const retireShared = await invoke(false, withShared());
+        expect(retireShared.stderr.trim()).toBe("");
+        expect(retireShared.exitCode).toBe(0);
+        expect(retireShared.stdout.trim()).toBe(`Locked directories ["${shared}"]`);
+        expect(await stat(shared)).toEqual(["550 21345 23145"]);
+        await ensureExists(container, `${shared}/keep.txt`);
+
         const dryRunNpx = await container.exec([
             "sh", "-ec", `
                 printf "%s" "$1" > /app/storage.json

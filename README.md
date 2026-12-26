@@ -45,7 +45,10 @@ be strictly below a root. Missing parents below a root are created as
 `0755 root:root`. Owners and groups can use numeric IDs or names that resolve
 on the storage server. Numeric ownership can refer to users with no local
 account. Give each mode as a quoted string of three or four octal digits, such as
-`"750"` or `"0770"`. Each directory row may also set `default_acl` (an array of
+`"750"` or `"0770"`. Each directory row may set `update_mode` to `"always"`
+(default) or `"on_create"`; `"on_create"` applies `mode` only when creating a
+missing directory and leaves existing permissions untouched on later runs, while
+retirement still locks using the configured `mode`. Each directory row may also set `default_acl` (an array of
 POSIX default ACL entries, such as `["d:u::rwx", "d:g::rwx", "d:m::rwx", "d:o::---"]`).
 Requires `getfacl` and `setfacl` from the `acl` package. A nonempty ACL must
 include the owning user, owning group and other entries. An empty array (`[]`)

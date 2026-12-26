@@ -17,6 +17,20 @@ test("defaults standalone groups and accepts an explicitly empty directory list"
   expect(config.groups).toEqual([]);
 });
 
+test("defaults update_mode to always and accepts always or on_create", () => {
+  const defaultConfig = { roots, directories: [{ ...row }] };
+  expect(validateStorageConfig(defaultConfig)).toBe(true);
+  expect(defaultConfig.directories[0].update_mode).toBe("always");
+
+  expect(validateStorageConfig({
+    roots,
+    directories: [
+      { ...row, update_mode: "always" },
+      { ...row, path: "/mnt/drive/users/sam", update_mode: "on_create" },
+    ],
+  })).toBe(true);
+});
+
 test("accepts optional default_acl entries in short, long, bare, or empty form", () => {
   expect(validateStorageConfig({
     roots,
@@ -39,6 +53,7 @@ test.each([
   { directories: [{ ...row, group: "" }] },
   ...[504, 770, "77", "07770", "2885"].map((mode) => ({ directories: [{ ...row, mode }] })),
   { directories: [{ ...row, mode: undefined }] },
+  ...[true, "never"].map((updateMode) => ({ directories: [{ ...row, update_mode: updateMode }] })),
   { directories: [{ ...row, default_acl: "d:u::rwx" }] },
   ...[
     "d:u::xwr",
