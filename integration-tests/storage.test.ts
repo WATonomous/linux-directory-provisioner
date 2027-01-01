@@ -398,32 +398,45 @@ test("provisions and locks storage directories without touching user accounts", 
         expect(JSON.parse((await readState()).stdout)).not.toHaveProperty(ghost);
 
         const shared = "/mnt/storage/users/shared";
-        const withShared = (group?: string) => ({
+        const withShared = (options?: { owner?: number, group?: string }) => ({
             ...aclConfig(),
             directories: [
                 ...aclConfig().directories,
-                ...(group ? [{ path: shared, owner: 21345, group, mode: "0750", update_mode: "on_create" }] : []),
+                ...(options ? [{
+                    path: shared,
+                    owner: options.owner ?? 21345,
+                    group: options.group ?? "root",
+                    mode: "0750",
+                    update_mode: "on_create",
+                }] : []),
             ],
         });
-        const createShared = await invoke(false, withShared("root"));
+        const createShared = await invoke(false, withShared({ owner: 21345, group: "root" }));
         expect(createShared.stderr.trim()).toBe("");
         expect(createShared.exitCode).toBe(0);
         expect(createShared.stdout.trim()).toBe(`Created directories ["${shared}"]`);
         expect(await stat(shared)).toEqual(["750 21345 0"]);
         expect((await container.exec(["chmod", "0755", shared])).exitCode).toBe(0);
+        expect((await container.exec(["chgrp", "storage-team", shared])).exitCode).toBe(0);
+        expect(await stat(shared)).toEqual(["755 21345 23145"]);
         const sharedCtimeBefore = (await container.exec(["stat", "--format", "%z", shared])).stdout;
         for (const dryRun of [true, false]) {
-            const noopShared = await invoke(dryRun, withShared("root"));
+            const noopShared = await invoke(dryRun, withShared({ owner: 21345, group: "root" }));
             expect(noopShared.stderr.trim()).toBe("");
             expect(noopShared.exitCode).toBe(0);
             expect(noopShared.stdout.trim()).toBe("No changes");
         }
-        expect(await stat(shared)).toEqual(["755 21345 0"]);
+        expect(await stat(shared)).toEqual(["755 21345 23145"]);
         expect((await container.exec(["stat", "--format", "%z", shared])).stdout).toBe(sharedCtimeBefore);
-        const chownShared = await invoke(false, withShared("storage-team"));
-        expect(chownShared.stderr.trim()).toBe("");
-        expect(chownShared.exitCode).toBe(0);
-        expect(chownShared.stdout.trim()).toBe(`Updated directories ["${shared}"]`);
+        const ownerChangedShared = await invoke(false, withShared({ owner: 21346, group: "root" }));
+        expect(ownerChangedShared.stderr.trim()).toBe("");
+        expect(ownerChangedShared.exitCode).toBe(0);
+        expect(ownerChangedShared.stdout.trim()).toBe(`Updated directories ["${shared}"]`);
+        expect(await stat(shared)).toEqual(["755 21346 23145"]);
+        const ownerRestoredShared = await invoke(false, withShared({ owner: 21345, group: "root" }));
+        expect(ownerRestoredShared.stderr.trim()).toBe("");
+        expect(ownerRestoredShared.exitCode).toBe(0);
+        expect(ownerRestoredShared.stdout.trim()).toBe(`Updated directories ["${shared}"]`);
         expect(await stat(shared)).toEqual(["755 21345 23145"]);
         expect((await container.exec(["touch", `${shared}/keep.txt`])).exitCode).toBe(0);
         const retireShared = await invoke(false, withShared());
@@ -433,19 +446,20 @@ test("provisions and locks storage directories without touching user accounts", 
         expect(await stat(shared)).toEqual(["550 21345 23145"]);
         await ensureExists(container, `${shared}/keep.txt`);
 
-        const reenabledShared = await invoke(false, withShared("storage-team"));
+        const reenabledShared = await invoke(false, withShared({ owner: 21345, group: "root" }));
         expect(reenabledShared.stderr.trim()).toBe("");
         expect(reenabledShared.exitCode).toBe(0);
         expect(reenabledShared.stdout.trim()).toBe(`Updated directories ["${shared}"]`);
-        expect(await stat(shared)).toEqual(["750 21345 23145"]);
+        expect(await stat(shared)).toEqual(["750 21345 0"]);
         expect((await container.exec(["chmod", "0550", shared])).exitCode).toBe(0);
-        const trackedShared = await invoke(false, withShared("storage-team"));
+        expect((await container.exec(["chgrp", "storage-team", shared])).exitCode).toBe(0);
+        const trackedShared = await invoke(false, withShared({ owner: 21345, group: "root" }));
         expect(trackedShared.exitCode).toBe(0);
         expect(trackedShared.stdout.trim()).toBe("No changes");
         expect(await stat(shared)).toEqual(["550 21345 23145"]);
         expect((await invoke(false, withShared())).exitCode).toBe(0);
         expect((await container.exec(["chmod", "0755", shared])).exitCode).toBe(0);
-        const unlockedShared = await invoke(false, withShared("storage-team"));
+        const unlockedShared = await invoke(false, withShared({ owner: 21345, group: "root" }));
         expect(unlockedShared.exitCode).toBe(0);
         expect(unlockedShared.stdout.trim()).toBe("No changes");
         expect(await stat(shared)).toEqual(["755 21345 23145"]);

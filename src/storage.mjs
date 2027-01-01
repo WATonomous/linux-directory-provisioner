@@ -270,10 +270,11 @@ async function planStorage(config, maxLocks) {
     // An untracked path still at its locked mode was retired, so re-enrolling it must undo the lock.
     // eslint-disable-next-line no-bitwise
     const wasLocked = !previous.has(path) && currentMode === (mode & 0o555);
-    const enforceMode = row.update_mode !== "on_create" || wasLocked;
-    const modeMismatch = enforceMode && currentMode !== mode;
-    if (!stat || stat.uid !== uid || stat.gid !== gid || modeMismatch || updateAcl) {
-      directories.push({ path, root, uid, gid, mode, enforceMode, create: !stat, defaultAcl, updateAcl });
+    const enforceGroupAndMode = row.update_mode !== "on_create" || wasLocked;
+    const groupMismatch = enforceGroupAndMode && stat?.gid !== gid;
+    const modeMismatch = enforceGroupAndMode && currentMode !== mode;
+    if (!stat || stat.uid !== uid || groupMismatch || modeMismatch || updateAcl) {
+      directories.push({ path, root, uid, gid, mode, enforceGroupAndMode, create: !stat, defaultAcl, updateAcl });
     }
   }
 
@@ -328,14 +329,15 @@ async function applyStorage({ previous, desired, newGroups, directories, locked,
   const state = new Map([...previous, ...desired]);
   if ([...desired].some(([path, mode]) => previous.get(path) !== mode)) await saveState(state, stateDir);
 
-  for (const { path, root, uid, gid, mode, enforceMode, create, defaultAcl, updateAcl } of directories) {
+  for (const { path, root, uid, gid, mode, enforceGroupAndMode, create, defaultAcl, updateAcl } of directories) {
     const directory = await openDirectory(path, root);
     try {
       const stat = await directory.stat();
-      const chownNeeded = stat.uid !== uid || stat.gid !== gid;
-      if (chownNeeded) await directory.chown(uid, gid);
+      const targetGid = create || enforceGroupAndMode ? gid : stat.gid;
+      const chownNeeded = stat.uid !== uid || stat.gid !== targetGid;
+      if (chownNeeded) await directory.chown(uid, targetGid);
       // eslint-disable-next-line no-bitwise
-      if (create || (enforceMode && (chownNeeded || (stat.mode & 0o7777) !== mode))) await directory.chmod(mode);
+      if (create || (enforceGroupAndMode && (chownNeeded || (stat.mode & 0o7777) !== mode))) await directory.chmod(mode);
       if (updateAcl && (defaultAcl.length > 0 || readDefaultAcl(directory.fd).length > 0)) {
         applyDefaultAcl(directory.fd, defaultAcl);
       }
