@@ -126,3 +126,52 @@ export const configSchema = {
 const ajv = new Ajv({ allErrors: true, strict: true, useDefaults: true });
 
 export const validateConfig = ajv.compile(configSchema);
+
+const linuxId = { type: "integer", minimum: 0, maximum: 4294967294 };
+const linuxName = { type: "string", minLength: 1, pattern: "^[^:\\x00-\\x20/]+$" };
+const idOrName = { anyOf: [linuxId, linuxName] };
+const aclPerms = "[r-][w-][x-]";
+const defaultAclEntry = {
+  type: "string",
+  pattern: `^(?:d(?:efault)?:)?(?:(?:u(?:ser)?|g(?:roup)?):[^:\\x00-\\x20/,]*|(?:m(?:ask)?|o(?:ther)?):):${aclPerms}$`,
+};
+
+export const validateStorageConfig = ajv.compile({
+  type: "object",
+  properties: {
+    roots: {
+      type: "array",
+      minItems: 1,
+      items: { type: "string", pattern: "^/[^\\x00]*$" },
+    },
+    groups: {
+      type: "array",
+      items: {
+        ...groupSchema,
+        properties: { groupname: { ...linuxName, not: { pattern: "^\\d+$" } }, gid: linuxId },
+      },
+      default: [],
+    },
+    directories: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          path: { type: "string", pattern: "^/[^\\x00]+$" },
+          owner: idOrName,
+          group: idOrName,
+          mode: { type: "string", pattern: "^[0-7]{3,4}$" },
+          update_mode: { enum: ["always", "on_create"], default: "always" },
+          default_acl: {
+            type: "array",
+            items: defaultAclEntry,
+          },
+        },
+        required: ["path", "owner", "group", "mode"],
+        additionalProperties: false,
+      },
+    },
+  },
+  required: ["roots", "directories"],
+  additionalProperties: false,
+});

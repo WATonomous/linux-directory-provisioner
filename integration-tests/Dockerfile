@@ -15,7 +15,7 @@ FROM $BASE_IMAGE AS test-base
 
 # Install user/group management utilities
 RUN apt-get update \
-    && apt-get install -y passwd \
+    && apt-get install -y passwd acl \
     && rm -rf /var/lib/apt/lists/*
 
 RUN npm config set update-notifier false

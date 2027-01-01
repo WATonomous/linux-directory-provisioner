@@ -14,6 +14,38 @@ Tool to provision Linux users and groups. Useful for provisioning a large number
 npx @watonomous/linux-directory-provisioner@^0.0.6 --config=path_to_config.json
 ```
 
+## Storage mode
+
+Creates and maintains shared folders on a file server, without needing local user accounts. Run it as root.
+
+```bash
+provision-directory --storage --config storage.json --dry-run     # preview
+provision-directory --storage --config storage.json --no-confirm  # apply
+```
+
+```json
+{
+  "roots": ["/mnt/drive/users", "/mnt/drive/affiliations"],
+  "groups": [{ "groupname": "robotics", "gid": 23001 }],
+  "directories": [
+    { "path": "/mnt/drive/users/alex", "owner": 21001, "group": 21001, "mode": "0700", "update_mode": "on_create" },
+    { "path": "/mnt/drive/affiliations/robotics", "owner": "root", "group": "robotics", "mode": "2770" }
+  ]
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `roots` | Existing folders on the data disk. Everything managed must be inside one. |
+| `update_mode` | `always` (default) enforces `group` and `mode` on every run. `on_create` sets them on creation and when re-enrolling a locked retired folder; later runs preserve `chmod` and `chgrp` changes (`owner` is still enforced). |
+| `default_acl` | Default ACL for new files. `[]` clears it; omitting leaves it unchanged. Needs the `acl` package. |
+
+**Removing a folder from the config never deletes it.** It is locked instead: write and special bits are cleared from its configured `mode` on the folder itself, not from its contents.
+
+If a run would lock more than 10 folders, it applies other changes, skips all locks, and exits with status 2. Raise the limit with `--max-locks`.
+
+Managed folders are recorded in `/var/lib/linux-directory-provisioner/storage.json`. Do not delete it.
+
 ## Publishing to NPM
 
 1. Increment the version number in `package.json`:
